@@ -15,6 +15,7 @@ import zipfile
 import asyncio
 import logging
 import threading
+from urllib.parse import urlparse
 
 # Fix for Python 3.14+ before importing Pyrogram
 try:
@@ -1111,6 +1112,52 @@ async def process_cpwp(bot: Client, m: Message, user_id: int):
 # APPX / CLASSX EXTRACTOR (FIXED)
 # ==========================================
 
+def sanitize_appx_url(raw_url: str) -> str:
+    if not raw_url or not isinstance(raw_url, str):
+        return ""
+    text = raw_url.strip()
+
+    # Handle Markdown link corruption like "https://domain.com](domain.com" or "[label](https://domain.com)"
+    if "](" in text:
+        parts = text.split("](")
+        chosen = next((p.strip() for p in parts if p.strip().startswith(("http://", "https://"))), "")
+        if not chosen:
+            chosen = next((p.strip() for p in parts if p.strip()), text)
+        text = chosen
+
+    text = text.strip("[]()<>\"' \t\r\n")
+
+    if " " in text:
+        text = text.split()[0]
+
+    if "]" in text:
+        text = text.split("]")[0]
+    if "[" in text:
+        text = text.split("[")[-1]
+
+    if not text.startswith(("http://", "https://")):
+        text = f"https://{text}"
+
+    parsed = urlparse(text)
+    if parsed.scheme and parsed.netloc:
+        base = f"{parsed.scheme}://{parsed.netloc}"
+        path = parsed.path.rstrip("/")
+        return f"{base}{path}" if path else base
+
+    return text.rstrip("/")
+
+
+def is_appx_url_input(query: str) -> bool:
+    q = query.strip()
+    if q.startswith(("http://", "https://", "[http://", "[https://")) or "](" in q:
+        return True
+    if " " not in q and "." in q:
+        tlds = (".co.in", ".com", ".in", ".org", ".net", ".io", ".app", ".store", ".xyz")
+        if any(tld in q.lower() for tld in tlds):
+            return True
+    return False
+
+
 def appx_decrypt(enc):
     if not enc or not isinstance(enc, str):
         return ""
@@ -1166,6 +1213,9 @@ def build_appx_headers(token: str | None = None, userid: str | None = None, use_
 
 async def fetch_appx_html_to_json(session, url, headers=None, data=None):
     try:
+        if isinstance(url, str) and "](" in url:
+            url = sanitize_appx_url(url)
+
         if data:
             async with session.post(url, headers=headers, data=data) as response:
                 http_status = response.status
@@ -1244,7 +1294,7 @@ async def fetch_appx_video_id_details_v2(session, api, selected_batch_id, video_
             f"{api}/get/fetchVideoDetailsById?course_id={selected_batch_id}&folder_wise_course={folder_wise_course}&ytflag={ytFlag}&video_id={video_id}",
             headers
         )
-        if not res or res.get('status') != 200:
+        if not res or str(res.get('status')) != "200":
             res = await fetch_appx_html_to_json(
                 session,
                 f"{api}/get/fetchVideoDetailsById?course_id={selected_batch_id}&folder_wise_course={folder_wise_course}&ytflag={ytFlag}&video_id={video_id}",
@@ -1277,7 +1327,7 @@ async def fetch_appx_video_id_details_v2(session, api, selected_batch_id, video_
                         f"{api}/get/get_mpd_drm_links?videoid={video_id}&folder_wise_course={folder_wise_course}",
                         headers
                     )
-                    if not res_drm or res_drm.get('status') != 200:
+                    if not res_drm or str(res_drm.get('status')) != "200":
                         res_drm = await fetch_appx_html_to_json(
                             session,
                             f"{api}/get/get_mpd_drm_links?videoid={video_id}&folder_wise_course={folder_wise_course}",
@@ -1421,7 +1471,7 @@ async def fetch_appx_video_id_details_v3(session, api, selected_batch_id, video_
             headers
         )
 
-        if not res or res.get('status') != 200:
+        if not res or str(res.get('status')) != "200":
             logging.info(f"User ID: {user_id} - Auth failed, trying without auth for video ID: {video_id}")
             res = await fetch_appx_html_to_json(
                 session,
@@ -1470,7 +1520,7 @@ async def fetch_appx_video_id_details_v3(session, api, selected_batch_id, video_
                         f"{api}/get/get_mpd_drm_links?folder_wise_course=0&videoid={video_id}",
                         headers
                     )
-                    if not res_drm or res_drm.get('status') != 200:
+                    if not res_drm or str(res_drm.get('status')) != "200":
                         res_drm = await fetch_appx_html_to_json(
                             session,
                             f"{api}/get/get_mpd_drm_links?folder_wise_course=0&videoid={video_id}",
@@ -1884,7 +1934,7 @@ async def process_appxwp(bot: Client, m: Message, user_id: int):
                     await editable.edit("**Timeout! You took too long to respond**")
                     return
 
-            if not (api_query.startswith("http://") or api_query.startswith("https://")):
+            if not is_appx_url_input(api_query):
                 search_api = [term.strip() for term in api_query.split()]
                 matches = find_appx_matching_apis(search_api)
 
@@ -1892,7 +1942,7 @@ async def process_appxwp(bot: Client, m: Message, user_id: int):
                     text = ''
                     for cnt, item in enumerate(matches):
                         name = item['name']
-                        api_url = item["api"]
+                        api_url = sanitize_appx_url(item["api"])
                         text += f'{cnt + 1}. ```\n{name}:{api_url}```\n'
 
                     await editable.edit(f"**Send index number of the App to download.\n\n{text}**")
@@ -1908,7 +1958,7 @@ async def process_appxwp(bot: Client, m: Message, user_id: int):
                     if raw_text2.isdigit() and 1 <= int(raw_text2) <= len(matches):
                         selected_api_index = int(raw_text2)
                         item = matches[selected_api_index - 1]
-                        api = item['api'].rstrip("/")
+                        api = sanitize_appx_url(item['api'])
                         selected_app_name = item['name']
                     else:
                         await editable.edit("**Error : Wrong Index Number**")
@@ -1917,16 +1967,28 @@ async def process_appxwp(bot: Client, m: Message, user_id: int):
                     await editable.edit("**No matches found. Enter Correct App Starting Word**")
                     return
             else:
-                api = "https://" + api_query.replace("https://", "").replace("http://", "").rstrip("/")
-                selected_app_name = api
+                api = sanitize_appx_url(api_query)
+                selected_app_name = urlparse(api).netloc or api
 
             list_headers = build_appx_headers(token=token, userid=userid, use_bearer=True)
 
             res1 = await fetch_appx_html_to_json(session, f"{api}/get/courselist", list_headers)
             res2 = await fetch_appx_html_to_json(session, f"{api}/get/courselistnewv2", list_headers)
 
-            courses1 = res1.get("data", []) if res1 and res1.get('status') == 200 and isinstance(res1.get("data"), list) else []
-            courses2 = res2.get("data", []) if res2 and res2.get('status') == 200 and isinstance(res2.get("data"), list) else []
+            if res1 is None and res2 is None:
+                raise Exception(f"API se connection nahi ho paya: {api}")
+
+            valid_statuses = ("200", "1", "true", "True")
+            courses1 = (
+                res1.get("data", [])
+                if res1 and str(res1.get('status', res1.get('_http_status', ''))) in valid_statuses and isinstance(res1.get("data"), list)
+                else []
+            )
+            courses2 = (
+                res2.get("data", [])
+                if res2 and str(res2.get('status', res2.get('_http_status', ''))) in valid_statuses and isinstance(res2.get("data"), list)
+                else []
+            )
 
             courses_by_id = {}
             for c in courses2:
